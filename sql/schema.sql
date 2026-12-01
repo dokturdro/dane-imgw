@@ -92,13 +92,15 @@ CREATE TABLE IF NOT EXISTS sync_log (
 
 CREATE TABLE IF NOT EXISTS monthly_summary (
     imgw_id VARCHAR, year INTEGER, month INTEGER, variable VARCHAR,
-    value DOUBLE, days_present INTEGER, days_missing INTEGER
+    value DOUBLE, days_present INTEGER, days_missing INTEGER,
+    provisional BOOLEAN                -- built partly from SYNOP / telemetry days after the archive end
 );
 
 -- period: 'DJF' | 'MAM' | 'JJA' | 'SON' | 'year'; DJF belongs to the year of its Jan/Feb.
 CREATE TABLE IF NOT EXISTS period_summary (
     imgw_id VARCHAR, year INTEGER, period VARCHAR, variable VARCHAR,
-    value DOUBLE, days_present INTEGER, days_missing INTEGER
+    value DOUBLE, days_present INTEGER, days_missing INTEGER,
+    provisional BOOLEAN                -- built partly from SYNOP / telemetry days after the archive end
 );
 
 CREATE TABLE IF NOT EXISTS normals (            -- rebuilt by imgw.climate.rebuild_normals
@@ -307,23 +309,24 @@ FROM cov LEFT JOIN stations s USING (imgw_id);
 -- periods in the station's record (1 = above P95 ... 11 = at or below P5).
 -- Complete = days_missing <= 3 (month), 5 (season), 10 (year), meteomodel's defaults.
 -- Records are the highest/lowest complete value. Reproduces meteomodel's classes exactly.
+-- Provisional values are classified but never part of the percentile or record reference.
 CREATE OR REPLACE VIEW v_monthly AS
 WITH m AS (
     SELECT *, days_missing <= 3 AS complete FROM monthly_summary
 ), w AS (
     SELECT *,
         quantile_cont(value, [0.05, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9, 0.95])
-            FILTER (WHERE complete) OVER p AS th,
-        max(value) FILTER (WHERE complete) OVER p AS rec_hi,
-        min(value) FILTER (WHERE complete) OVER p AS rec_lo
+            FILTER (WHERE complete AND NOT provisional) OVER p AS th,
+        max(value) FILTER (WHERE complete AND NOT provisional) OVER p AS rec_hi,
+        min(value) FILTER (WHERE complete AND NOT provisional) OVER p AS rec_lo
     FROM m WINDOW p AS (PARTITION BY imgw_id, month, variable)
 )
 SELECT w.imgw_id, w.year, w.month, w.variable, w.value, w.days_present, w.days_missing,
-       NOT w.complete AS is_partial,
+       NOT w.complete AS is_partial, w.provisional AS is_provisional,
        CASE WHEN w.complete AND w.value IS NOT NULL
             THEN 11 - len(list_filter(w.th, x -> x < w.value)) END AS class,
-       w.complete AND w.value = w.rec_hi AS is_record_high,
-       w.complete AND w.value = w.rec_lo AS is_record_low,
+       w.complete AND NOT w.provisional AND w.value = w.rec_hi AS is_record_high,
+       w.complete AND NOT w.provisional AND w.value = w.rec_lo AS is_record_low,
        w.value - n.mean AS anomaly
 FROM w LEFT JOIN normals n
        ON n.imgw_id = w.imgw_id AND n.month = w.month AND n.variable = w.variable;
@@ -335,17 +338,17 @@ WITH m AS (
 ), w AS (
     SELECT *,
         quantile_cont(value, [0.05, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9, 0.95])
-            FILTER (WHERE complete) OVER p AS th,
-        max(value) FILTER (WHERE complete) OVER p AS rec_hi,
-        min(value) FILTER (WHERE complete) OVER p AS rec_lo
+            FILTER (WHERE complete AND NOT provisional) OVER p AS th,
+        max(value) FILTER (WHERE complete AND NOT provisional) OVER p AS rec_hi,
+        min(value) FILTER (WHERE complete AND NOT provisional) OVER p AS rec_lo
     FROM m WINDOW p AS (PARTITION BY imgw_id, period, variable)
 )
 SELECT w.imgw_id, w.year, w.period, w.variable, w.value, w.days_present, w.days_missing,
-       NOT w.complete AS is_partial,
+       NOT w.complete AS is_partial, w.provisional AS is_provisional,
        CASE WHEN w.complete AND w.value IS NOT NULL
             THEN 11 - len(list_filter(w.th, x -> x < w.value)) END AS class,
-       w.complete AND w.value = w.rec_hi AS is_record_high,
-       w.complete AND w.value = w.rec_lo AS is_record_low,
+       w.complete AND NOT w.provisional AND w.value = w.rec_hi AS is_record_high,
+       w.complete AND NOT w.provisional AND w.value = w.rec_lo AS is_record_low,
        w.value - n.mean AS anomaly
 FROM w LEFT JOIN period_normals n
        ON n.imgw_id = w.imgw_id AND n.period = w.period AND n.variable = w.variable;

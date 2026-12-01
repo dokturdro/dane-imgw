@@ -1,5 +1,5 @@
 """Monthly / seasonal / annual summaries, normals and classes (meteomodel's
-"Miesięczne" view), computed in DuckDB from v_daily.
+"Miesięczne" view), computed in DuckDB from v_daily plus provisional days.
 """
 
 from __future__ import annotations
@@ -8,7 +8,13 @@ import duckdb
 
 from .config import Config
 
-# name -> (aggregate expression over v_daily d, base column for completeness)
+# Archive days, then SYNOP / telemetry days after each station's archive end. Once IMGW
+# publishes a month its provisional days drop out, so the next rebuild shows the official value.
+DAYS = """(SELECT *, FALSE AS provisional FROM v_daily
+           UNION ALL BY NAME
+           SELECT * EXCLUDE (prov_source), TRUE AS provisional FROM v_provisional_daily)"""
+
+# name -> (aggregate expression over DAYS d, base column for completeness)
 VARIABLES: dict[str, tuple[str, str]] = {
     "tm": ("avg(tm)", "tm"),
     "tm2": ("avg((tx + tn) / 2)", "tm2"),
@@ -78,8 +84,8 @@ def _summary_select(keys: str) -> str:
         cols.append(f"{expr} AS v_{name}")
         cols.append(f"count({base}) AS n_{name}")
     return f"""
-        SELECT d.imgw_id, {keys}, {', '.join(cols)}
-        FROM v_daily d LEFT JOIN station_thresholds th USING (imgw_id)
+        SELECT d.imgw_id, {keys}, bool_or(d.provisional) AS provisional, {', '.join(cols)}
+        FROM {DAYS} d LEFT JOIN station_thresholds th USING (imgw_id)
         GROUP BY ALL
     """
 
@@ -87,7 +93,8 @@ def _summary_select(keys: str) -> str:
 def _unpivot(wide: str, keys: list[str]) -> str:
     k = ", ".join(keys)
     parts = [
-        f"SELECT imgw_id, {k}, '{name}' AS variable, v_{name} AS value, n_{name} AS days_present FROM {wide}"
+        f"SELECT imgw_id, {k}, '{name}' AS variable, v_{name} AS value, n_{name} AS days_present, provisional "
+        f"FROM {wide}"
         for name in VARIABLES
     ]
     return "\nUNION ALL\n".join(parts)
@@ -103,7 +110,8 @@ def rebuild_monthly(con: duckdb.DuckDBPyConnection) -> int:
         SELECT imgw_id, year, month, variable,
                CASE WHEN days_present > 0 THEN value END,
                days_present,
-               day(last_day(make_date(year, month, 1))) - days_present
+               day(last_day(make_date(year, month, 1))) - days_present,
+               provisional
         FROM ({_unpivot('_wide', ['year', 'month'])})
     """)
     con.execute("COMMIT")
@@ -131,7 +139,7 @@ def rebuild_periods(con: duckdb.DuckDBPyConnection) -> int:
         INSERT INTO period_summary
         SELECT u.imgw_id, u.year, u.period, u.variable,
                CASE WHEN u.days_present > 0 THEN u.value END, u.days_present,
-               cal.n - u.days_present
+               cal.n - u.days_present, u.provisional
         FROM ({_unpivot('_wide', ['year', 'period'])}) u JOIN cal USING (year, period)
     """)
     con.execute("COMMIT")
@@ -154,6 +162,7 @@ def rebuild_normals(con: duckdb.DuckDBPyConnection, cfg: Config, max_missing: in
                min(value) AS min, max(value) AS max
         FROM monthly_summary
         WHERE year BETWEEN {y0} AND {y1} AND days_missing <= {max_missing} AND value IS NOT NULL
+          AND NOT provisional
         GROUP BY imgw_id, month, variable
     """)
     return con.execute("SELECT count(*) FROM normals").fetchone()[0]
@@ -169,16 +178,21 @@ def rebuild_period_normals(con: duckdb.DuckDBPyConnection, cfg: Config) -> int:
         CREATE OR REPLACE TABLE period_normals AS
         SELECT imgw_id, period, variable, avg(value) AS mean
         FROM period_summary
-        WHERE year BETWEEN {y0} AND {y1} AND value IS NOT NULL
+        WHERE year BETWEEN {y0} AND {y1} AND value IS NOT NULL AND NOT provisional
           AND days_missing <= CASE period WHEN 'year' THEN 10 ELSE 5 END
         GROUP BY imgw_id, period, variable
     """)
     return con.execute("SELECT count(*) FROM period_normals").fetchone()[0]
 
 
+def rebuild_summaries(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """Monthly, seasonal and annual values; rerun as provisional days arrive."""
+    return {"monthly": rebuild_monthly(con), "periods": rebuild_periods(con)}
+
+
 def rebuild_all(con: duckdb.DuckDBPyConnection, cfg: Config) -> dict[str, int]:
     rebuild_thresholds(con, cfg)
-    out = {"monthly": rebuild_monthly(con), "periods": rebuild_periods(con)}
+    out = rebuild_summaries(con)
     out["normals"] = rebuild_normals(con, cfg)
     out["period_normals"] = rebuild_period_normals(con, cfg)
     return out

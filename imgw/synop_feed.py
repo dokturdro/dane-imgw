@@ -25,7 +25,7 @@ import httpx
 import pandas as pd
 from pymetdecoder import synop as pmd
 
-from . import db, spool
+from . import climate, db, spool
 from .config import Config
 
 # consistency notes about cloud groups, not errors
@@ -278,7 +278,8 @@ def drain_spool(con: duckdb.DuckDBPyConnection, spool_dir: Path) -> int:
 # ------------------------------------------------------------------- update ---
 
 def update(cfg: Config, client: httpx.Client, days: int | None = None) -> dict:
-    """Fetch messages for the pending window (or the last ``days``) and store them.
+    """Fetch messages for the pending window (or the last ``days``), store them and
+    rebuild the monthly summaries so provisional months stay current.
 
     The window is read without blocking writers; while a sync holds the database
     the last 12 hours are fetched and spooled for the next run.
@@ -303,4 +304,5 @@ def update(cfg: Config, client: httpx.Client, days: int | None = None) -> dict:
         stored = ingest(con, decode_all(lines))
         pruned = prune(con)
         latest = con.execute("SELECT max(ts) FROM synop_msg_obs").fetchone()[0]
+        climate.rebuild_summaries(con)
     return {**out, "stored": stored, "from_spool": spooled, "pruned": pruned, "latest": latest}

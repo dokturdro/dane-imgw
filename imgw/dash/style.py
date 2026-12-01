@@ -189,8 +189,8 @@ COL_NAMES = {**{str(i + 1): m for i, m in enumerate(labels.MONTH_ABBR)}, "DJF": 
 
 
 def grid_html(grid: dict[str, pd.DataFrame], variable: str, normal_label: str) -> str:
-    """Year × month/season grid as HTML: class colours, record marks, tooltips."""
-    val, cls, part = grid["value"], grid["class"], grid["partial"]
+    """Year × month/season grid as HTML: class colours, record and provisional marks, tooltips."""
+    val, cls, part, prov = grid["value"], grid["class"], grid["partial"], grid["is_provisional"]
     hi, lo, dp, dm, an = (grid["is_record_high"], grid["is_record_low"], grid["days_present"],
                           grid["days_missing"], grid["anomaly"])
     digits = 0 if variable in INT_VARS else 1
@@ -200,7 +200,7 @@ def grid_html(grid: dict[str, pd.DataFrame], variable: str, normal_label: str) -
         if pd.isna(v):
             return ""
         mark = " ▲" if hi.at[y, c] is True else " ▼" if lo.at[y, c] is True else ""
-        return f"{fmt_num(v, digits)}{mark}"
+        return f"{fmt_num(v, digits)}{mark}{' ◦' if prov.at[y, c] is True else ''}"
 
     shown = pd.DataFrame({c: [cell(y, c) for y in val.index] for c in val.columns}, index=val.index)
 
@@ -220,6 +220,7 @@ def grid_html(grid: dict[str, pd.DataFrame], variable: str, normal_label: str) -
                  "niepełny (za dużo braków)" if part.at[y, c] is True else
                  f"klasa {int(k)}: {labels.CLASS_NAMES[int(k)]}" if pd.notna(k) else "",
                  "rekord: najwyższa" if hi.at[y, c] is True else "rekord: najniższa" if lo.at[y, c] is True else "",
+                 "wstępne (SYNOP / telemetria) do publikacji IMGW" if prov.at[y, c] is True else "",
                  f"anomalia vs {normal_label}: {an.at[y, c]:+.1f}" if pd.notna(an.at[y, c]) else "",
                  f"dni z danymi {int(dp.at[y, c])}, braki {int(dm.at[y, c])}"]
         return html.escape(" · ".join(p for p in parts if p))
@@ -259,5 +260,5 @@ def legend_html() -> str:
         f'margin:1px;border-radius:3px;font-size:12px;background:{bg};color:{fg}">{k}</span>'
         for k, (bg, fg) in CLASS_COLORS.items())
     return (f'<div style="font-size:12px">{sw} &nbsp; 1 = ekstremalnie wysoka … 6 = normalna … '
-            f'11 = ekstremalnie niska (percentyle całego okresu stacji) · ▲▼ rekord · '
+            f'11 = ekstremalnie niska (percentyle całego okresu stacji) · ▲▼ rekord · ◦ wstępne · '
             f'<i style="color:#898781">kursywa</i> = niepełny</div>')

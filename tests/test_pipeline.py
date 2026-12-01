@@ -108,6 +108,23 @@ def test_percentile_classes_like_meteomodel(con):
     assert hi and not lo
 
 
+def test_provisional_month_until_archive_arrives(con):
+    for i, y in enumerate(range(2001, 2021), start=1):
+        db.replace_rows(con, "daily_obs", _daily_frame(date(y, 7, 1), 31, [float(i)] * 31))
+    terms = [datetime(2021, 7, 1) + timedelta(hours=3 * k) for k in range(31 * 8)]
+    db.insert_df(con, "synop_msg_obs", pd.DataFrame({"wmo_id": "12345", "imgw_id": "1", "ts": terms, "tm": 25.0}))
+    climate.rebuild_all(con, Config())
+    month = """SELECT value, is_provisional, class, is_record_high FROM v_monthly
+               WHERE variable = 'tm' AND year = 2021 AND month = 7"""
+    assert con.execute(month).fetchone() == (25.0, True, 1, False)
+    assert con.execute("""SELECT is_record_high FROM v_monthly
+                          WHERE variable = 'tm' AND year = 2020 AND month = 7""").fetchone()[0]
+
+    db.replace_rows(con, "daily_obs", _daily_frame(date(2021, 7, 1), 31, [10.0] * 31))
+    climate.rebuild_all(con, Config())
+    assert con.execute(month).fetchone() == (10.0, False, 6, False)
+
+
 def test_lt_counts_are_inclusive(con):
     tn = [0.0] * 5 + [-0.1] * 5 + [0.1] * 21
     db.replace_rows(con, "daily_obs", _daily_frame(date(2026, 1, 1), 31, [1.0] * 31, tn=tn))

@@ -127,12 +127,12 @@ def monthly_grid(con: duckdb.DuckDBPyConnection, sid: str, variable: str, max_mi
     """Year × (12 months + DJF/MAM/JJA/SON/year) frames: value, class, flags, tooltip data."""
     m = con.execute("""
         SELECT year, CAST(month AS VARCHAR) AS col, value, class, days_present, days_missing,
-               is_record_high, is_record_low, anomaly
+               is_record_high, is_record_low, is_provisional, anomaly
         FROM v_monthly WHERE imgw_id = ? AND variable = ?
     """, [sid, variable]).df()
     p = con.execute("""
         SELECT year, period AS col, value, class, days_present, days_missing,
-               is_record_high, is_record_low, anomaly
+               is_record_high, is_record_low, is_provisional, anomaly
         FROM v_period WHERE imgw_id = ? AND variable = ?
     """, [sid, variable]).df()
     long = pd.concat([x for x in (m, p) if not x.empty], ignore_index=True) if len(m) or len(p) else m
@@ -143,7 +143,7 @@ def monthly_grid(con: duckdb.DuckDBPyConnection, sid: str, variable: str, max_mi
     long["partial"] = long["days_missing"] > limit
     long.loc[long["partial"], "class"] = pd.NA
     out = {"long": long}
-    for field in ("value", "class", "partial", "is_record_high", "is_record_low",
+    for field in ("value", "class", "partial", "is_record_high", "is_record_low", "is_provisional",
                   "days_present", "days_missing", "anomaly"):
         out[field] = (long.pivot(index="year", columns="col", values=field)
                       .reindex(columns=cols).sort_index(ascending=False))
@@ -154,7 +154,7 @@ def monthly_grid(con: duckdb.DuckDBPyConnection, sid: str, variable: str, max_mi
 def reference_means(long: pd.DataFrame) -> pd.DataFrame:
     """Means of complete values per column for meteomodel's reference periods."""
     rows = {}
-    ok = long[~long["partial"] & long["value"].notna()]
+    ok = long[~long["partial"] & ~long["is_provisional"] & long["value"].notna()]
     for y0, y1 in REFERENCE_PERIODS:
         sub = ok[ok["year"].between(y0, y1)]
         if sub["year"].nunique() >= 25:      # of 30; partial coverage would mislead
@@ -165,7 +165,7 @@ def reference_means(long: pd.DataFrame) -> pd.DataFrame:
 def monthly_year(con: duckdb.DuckDBPyConnection, sid: str, year: int,
                  variables: tuple[str, ...] = ("tm", "prcp")) -> pd.DataFrame:
     return con.execute(f"""
-        SELECT month, variable, value, is_partial, class FROM v_monthly
+        SELECT month, variable, value, is_partial, is_provisional, class FROM v_monthly
         WHERE imgw_id = ? AND year = ? AND variable IN ({', '.join('?' * len(variables))})
     """, [sid, year, *variables]).df()
 

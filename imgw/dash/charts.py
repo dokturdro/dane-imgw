@@ -447,7 +447,7 @@ def climograph(year_vals: pd.DataFrame, normals: pd.DataFrame, theme: str, unit:
     band = alt.Chart(n).mark_area(color=palette["band"], opacity=0.8).encode(
         x=x, y=alt.Y("lo:Q", title=unit, scale=alt.Scale(zero=bars)), y2="hi:Q", tooltip=ntip)
     ytip = [alt.Tooltip("m:N", title="miesiąc"), alt.Tooltip("value:Q", title=label, format=".1f"),
-            alt.Tooltip("is_partial:N", title="niepełny")]
+            alt.Tooltip("is_partial:N", title="niepełny"), alt.Tooltip("is_provisional:N", title="wstępne")]
     if bars:
         layers = [alt.Chart(y).mark_bar(color=palette["s1"], opacity=0.85, size=18,
                                         cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
