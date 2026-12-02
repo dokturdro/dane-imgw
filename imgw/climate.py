@@ -14,6 +14,16 @@ DAYS = """(SELECT *, FALSE AS provisional FROM v_daily
            UNION ALL BY NAME
            SELECT * EXCLUDE (prov_source), TRUE AS provisional FROM v_provisional_daily)"""
 
+# The first year whose summaries provisional days touch now or touched before. Earlier
+# years change only when the archive does, and sync then rebuilds everything.
+PROVISIONAL_FROM_YEAR = """
+    SELECT min(year) FROM (
+        SELECT year(date) AS year FROM v_provisional_daily
+        UNION ALL SELECT year FROM monthly_summary WHERE provisional
+        UNION ALL SELECT year FROM period_summary WHERE provisional
+    )
+"""
+
 # name -> (aggregate expression over DAYS d, base column for completeness)
 VARIABLES: dict[str, tuple[str, str]] = {
     "tm": ("avg(tm)", "tm"),
@@ -77,17 +87,24 @@ def rebuild_thresholds(con: duckdb.DuckDBPyConnection, cfg: Config) -> None:
     """)
 
 
-def _summary_select(keys: str) -> str:
-    """One wide row per (station, period) with value + present-days per variable."""
+def _year_filter(from_year: int | None) -> str:
+    return "" if from_year is None else f"WHERE year >= {from_year}"
+
+
+def _summary_select(keys: str, from_year: int | None) -> str:
+    """One wide row per (station, period) with value + present-days per variable,
+    for periods dated ``from_year`` on (all when None)."""
     cols = []
     for name, (expr, base) in VARIABLES.items():
         cols.append(f"{expr} AS v_{name}")
         cols.append(f"count({base}) AS n_{name}")
-    return f"""
+    select = f"""
         SELECT d.imgw_id, {keys}, bool_or(d.provisional) AS provisional, {', '.join(cols)}
         FROM {DAYS} d LEFT JOIN station_thresholds th USING (imgw_id)
+        {'' if from_year is None else f"WHERE d.date >= DATE '{from_year - 1}-12-01'"}  -- DJF starts in December
         GROUP BY ALL
     """
+    return select if from_year is None else f"SELECT * FROM ({select}) {_year_filter(from_year)}"
 
 
 def _unpivot(wide: str, keys: list[str]) -> str:
@@ -100,11 +117,11 @@ def _unpivot(wide: str, keys: list[str]) -> str:
     return "\nUNION ALL\n".join(parts)
 
 
-def rebuild_monthly(con: duckdb.DuckDBPyConnection) -> int:
+def rebuild_monthly(con: duckdb.DuckDBPyConnection, from_year: int | None = None) -> int:
     con.execute("CREATE OR REPLACE TEMP TABLE _wide AS "
-                + _summary_select("year(d.date) AS year, month(d.date) AS month"))
+                + _summary_select("year(d.date) AS year, month(d.date) AS month", from_year))
     con.execute("BEGIN")
-    con.execute("DELETE FROM monthly_summary")
+    con.execute(f"DELETE FROM monthly_summary {_year_filter(from_year)}")
     con.execute(f"""
         INSERT INTO monthly_summary
         SELECT imgw_id, year, month, variable,
@@ -119,15 +136,15 @@ def rebuild_monthly(con: duckdb.DuckDBPyConnection) -> int:
     return con.execute("SELECT count(*) FROM monthly_summary").fetchone()[0]
 
 
-def rebuild_periods(con: duckdb.DuckDBPyConnection) -> int:
+def rebuild_periods(con: duckdb.DuckDBPyConnection, from_year: int | None = None) -> int:
     """Seasonal and annual summaries."""
     con.execute(f"""CREATE OR REPLACE TEMP TABLE _wide AS
-        {_summary_select(f"{_season_year('d.date')} AS year, {_season('d.date')} AS period")}
+        {_summary_select(f"{_season_year('d.date')} AS year, {_season('d.date')} AS period", from_year)}
         UNION ALL BY NAME
-        {_summary_select("year(d.date) AS year, 'year' AS period")}
+        {_summary_select("year(d.date) AS year, 'year' AS period", from_year)}
     """)
     con.execute("BEGIN")
-    con.execute("DELETE FROM period_summary")
+    con.execute(f"DELETE FROM period_summary {_year_filter(from_year)}")
     con.execute(f"""
         WITH cal AS (
             SELECT {_season_year('d')} AS year, {_season('d')} AS period, count(*) AS n
@@ -185,14 +202,18 @@ def rebuild_period_normals(con: duckdb.DuckDBPyConnection, cfg: Config) -> int:
     return con.execute("SELECT count(*) FROM period_normals").fetchone()[0]
 
 
-def rebuild_summaries(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
-    """Monthly, seasonal and annual values; rerun as provisional days arrive."""
-    return {"monthly": rebuild_monthly(con), "periods": rebuild_periods(con)}
+def refresh_provisional(con: duckdb.DuckDBPyConnection) -> None:
+    """Recompute the summaries provisional days touch; rerun as they arrive."""
+    from_year = con.execute(PROVISIONAL_FROM_YEAR).fetchone()[0]
+    if from_year is None:
+        return
+    rebuild_monthly(con, from_year)
+    rebuild_periods(con, from_year)
 
 
 def rebuild_all(con: duckdb.DuckDBPyConnection, cfg: Config) -> dict[str, int]:
     rebuild_thresholds(con, cfg)
-    out = rebuild_summaries(con)
+    out = {"monthly": rebuild_monthly(con), "periods": rebuild_periods(con)}
     out["normals"] = rebuild_normals(con, cfg)
     out["period_normals"] = rebuild_period_normals(con, cfg)
     return out

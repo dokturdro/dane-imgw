@@ -304,5 +304,5 @@ def update(cfg: Config, client: httpx.Client, days: int | None = None) -> dict:
         stored = ingest(con, decode_all(lines))
         pruned = prune(con)
         latest = con.execute("SELECT max(ts) FROM synop_msg_obs").fetchone()[0]
-        climate.rebuild_summaries(con)
+        climate.refresh_provisional(con)
     return {**out, "stored": stored, "from_spool": spooled, "pruned": pruned, "latest": latest}
