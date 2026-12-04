@@ -2,7 +2,7 @@
 # and the dashboard should follow the system light/dark setting.
 
 [client]
-toolbarMode = "minimal"
+toolbarMode = "viewer"
 
 [browser]
 gatherUsageStats = false

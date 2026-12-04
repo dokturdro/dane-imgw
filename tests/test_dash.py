@@ -89,6 +89,14 @@ def test_queries_on_temp_db(dbfile):
         assert len(q.annual_anomalies(con, "352200375")) == 0   # only Julys -> no complete years
 
 
+def test_stations_leave_out_precipitation_posts(dbfile):
+    con = db.connect(dbfile)
+    db.replace_rows(con, "daily_obs", _daily("250180010", date(2026, 7, 1), 3, [15.0] * 3).assign(source="opad"))
+    con.close()
+    with q.open_ro(dbfile) as con:
+        assert q.stations(con)["imgw_id"].tolist() == ["352200375"]
+
+
 def test_read_only_connection_does_not_block_writer(dbfile):
     with q.open_ro(dbfile) as con:
         q.stations(con)

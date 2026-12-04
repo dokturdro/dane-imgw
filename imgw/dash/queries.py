@@ -32,10 +32,12 @@ def open_ro(path: Path, wait: float = 3.0) -> Iterator[duckdb.DuckDBPyConnection
 
 
 def stations(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Stations offered in the dashboard: precipitation-only posts ('o') are left out."""
     df = con.execute("""
         SELECT imgw_id, coalesce(name, imgw_id) AS name, type, networks,
                year(first_date) AS first_year, year(last_date) AS last_year, lat, lon, elevation
         FROM v_stations
+        WHERE type != 'o'
         ORDER BY name, imgw_id
     """).df()
     df["label"] = (df["name"] + " (" + df["imgw_id"] + ") · " + df["type"] + " · "

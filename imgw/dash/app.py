@@ -114,15 +114,10 @@ st.html("<style>.block-container{padding:1.2rem 1.5rem 2rem;max-width:100%}</sty
 
 stations = load("stations")
 with st.container(border=True):
-    c_brand, c_station, c_opad, c_btn = st.columns([1.2, 4, 1.6, 1], vertical_alignment="bottom")
+    c_brand, c_station, c_btn = st.columns([1.2, 5.6, 1], vertical_alignment="bottom")
     c_brand.markdown("### Dane IMGW")
-    show_opad = c_opad.toggle("Posterunki opadowe", value=False,
-                              help="Posterunki 'o' mierzą tylko opad i śnieg.")
-    pool = stations if show_opad else stations[stations["type"] != "o"]
-    ids = pool["imgw_id"].tolist()
+    ids = stations["imgw_id"].tolist()
     wanted = st.query_params.get("station", DEFAULT_STATION)
-    if wanted not in ids:
-        ids = [wanted] + ids if wanted in stations["imgw_id"].values else ids
     label_of = dict(zip(stations["imgw_id"], stations["label"]))
     station_id = c_station.selectbox("Stacja", ids, index=ids.index(wanted) if wanted in ids else 0,
                                      format_func=lambda i: label_of.get(i, i), label_visibility="collapsed")
