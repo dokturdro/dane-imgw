@@ -420,13 +420,14 @@ def forecast_chart(df: pd.DataFrame, theme: str, sun: pd.DataFrame | None = None
         x=x, y=alt.Y("cloud_cover:Q", axis=None, scale=alt.Scale(domain=[0, 100])))
     bars = alt.Chart(h[h["prcp"] > 0]).mark_bar(color=palette["s1"]).encode(
         x=alt.X("start:T", title=None, axis=axis), x2="date:T",
-        y=alt.Y("prcp:Q", title="opad [mm/h]"), y2=alt.datum(0), tooltip=tip)
+        y=alt.Y("prcp:Q", title="opad [mm/h]", scale=alt.Scale(domain=[0, 5], clamp=True)), y2=alt.datum(0), tooltip=tip)
     # invisible points give every hour of both lines its own tooltip
     wind_base = alt.Chart(h).encode(x=x, tooltip=tip)
     hour_points = alt.OverlayMarkDef(size=40, opacity=0)
     wind = alt.layer(
         wind_base.mark_line(strokeWidth=1.5, strokeDash=[4, 3], color=palette["ink2"], point=hour_points).encode(
-            y=alt.Y("wind_gust:Q", title="wiatr [m/s]", axis=alt.Axis(orient="right", grid=False))),
+            y=alt.Y("wind_gust:Q", title="wiatr [m/s]", axis=alt.Axis(orient="right", grid=False),
+                    scale=alt.Scale(domain=[0, 15], clamp=True, nice=False))),
         wind_base.mark_line(strokeWidth=2, color=palette["ink2"], point=hour_points).encode(y="wind_speed:Q"))
     # cloud cover fills the panel behind; precipitation and wind each get their own side's axis
     weather = (alt.layer(*shade, clouds, bars, wind).resolve_scale(y="independent")
