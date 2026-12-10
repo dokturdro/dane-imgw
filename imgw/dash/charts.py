@@ -132,6 +132,8 @@ def _frost(palette: dict, scale: str = "y", height: str = "height") -> alt.Chart
 
 
 SERIES = {"tm": "temperatura", "td": "punkt rosy"}
+# fixed, so wind looks equally strong whatever the station, day or chart
+WIND_SCALE = alt.Scale(domain=[0, 15], clamp=True, nice=False)
 
 
 def _melt(df: pd.DataFrame) -> pd.DataFrame:
@@ -273,7 +275,7 @@ def _wind_layer(palette: dict, x: alt.X, w: pd.DataFrame) -> alt.LayerChart:
     forecast chart's wind speed."""
     measured = w[~w["forecast"]]
     ahead = pd.concat([measured.dropna(subset=["wind_speed"]).tail(1), w[w["forecast"]]], ignore_index=True)
-    y = alt.Y("wind_speed:Q", title="wiatr [m/s]", axis=alt.Axis(orient="right", grid=False))
+    y = alt.Y("wind_speed:Q", title="wiatr [m/s]", axis=alt.Axis(orient="right", grid=False), scale=WIND_SCALE)
     line = dict(strokeWidth=2, color=palette["ink2"])
     return alt.layer(alt.Chart(measured).mark_line(**line).encode(x=x, y=y),
                      alt.Chart(ahead).mark_line(**line, strokeDash=[5, 3]).encode(x=x, y="wind_speed:Q"))
@@ -426,8 +428,7 @@ def forecast_chart(df: pd.DataFrame, theme: str, sun: pd.DataFrame | None = None
     hour_points = alt.OverlayMarkDef(size=40, opacity=0)
     wind = alt.layer(
         wind_base.mark_line(strokeWidth=1.5, strokeDash=[4, 3], color=palette["ink2"], point=hour_points).encode(
-            y=alt.Y("wind_gust:Q", title="wiatr [m/s]", axis=alt.Axis(orient="right", grid=False),
-                    scale=alt.Scale(domain=[0, 15], clamp=True, nice=False))),
+            y=alt.Y("wind_gust:Q", title="wiatr [m/s]", axis=alt.Axis(orient="right", grid=False), scale=WIND_SCALE)),
         wind_base.mark_line(strokeWidth=2, color=palette["ink2"], point=hour_points).encode(y="wind_speed:Q"))
     # cloud cover fills the panel behind; precipitation and wind each get their own side's axis
     weather = (alt.layer(*shade, clouds, bars, wind).resolve_scale(y="independent")
