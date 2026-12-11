@@ -187,6 +187,14 @@ def style_frame(df: pd.DataFrame, scales: dict, decimals: int = 1, whole: set[st
 COL_NAMES = {**{str(i + 1): m for i, m in enumerate(labels.MONTH_ABBR)}, "DJF": "DJF", "MAM": "MAM",
              "JJA": "JJA", "SON": "SON", "year": "Rok"}
 
+# shared by the monthly grid and its reference-means table
+TABLE_STYLES = [
+    {"selector": "", "props": "border-collapse: separate; border-spacing: 2px; font-size: 13px;"
+                              "font-variant-numeric: tabular-nums;"},
+    {"selector": "td", "props": "padding: 3px 6px; text-align: right; border-radius: 3px; min-width: 44px;"},
+    {"selector": "th", "props": "padding: 3px 6px; font-weight: 600; text-align: right;"},
+]
+
 
 def grid_html(grid: dict[str, pd.DataFrame], variable: str, normal_label: str) -> str:
     """Year × month/season grid as HTML: class colours, record and provisional marks, tooltips."""
@@ -201,8 +209,6 @@ def grid_html(grid: dict[str, pd.DataFrame], variable: str, normal_label: str) -
             return ""
         mark = " ▲" if hi.at[y, c] is True else " ▼" if lo.at[y, c] is True else ""
         return f"{fmt_num(v, digits)}{mark}{' ◦' if prov.at[y, c] is True else ''}"
-
-    shown = pd.DataFrame({c: [cell(y, c) for y in val.index] for c in val.columns}, index=val.index)
 
     def css(y, c):
         if pd.isna(val.at[y, c]):
@@ -225,8 +231,10 @@ def grid_html(grid: dict[str, pd.DataFrame], variable: str, normal_label: str) -
                  f"dni z danymi {int(dp.at[y, c])}, braki {int(dm.at[y, c])}"]
         return html.escape(" · ".join(p for p in parts if p))
 
-    styles = pd.DataFrame({c: [css(y, c) for y in val.index] for c in val.columns}, index=val.index)
-    tips = pd.DataFrame({c: [tip(y, c) for y in val.index] for c in val.columns}, index=val.index)
+    def frame(fn) -> pd.DataFrame:
+        return pd.DataFrame({c: [fn(y, c) for y in val.index] for c in val.columns}, index=val.index)
+
+    shown, styles, tips = frame(cell), frame(css), frame(tip)
     shown.columns = [COL_NAMES[c] for c in shown.columns]
     styles.columns = tips.columns = shown.columns
     shown.index.name = None
@@ -234,10 +242,7 @@ def grid_html(grid: dict[str, pd.DataFrame], variable: str, normal_label: str) -
         "visibility: hidden; position: absolute; z-index: 10; background: #1a1a19; color: #f0efec;"
         "padding: 4px 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; transform: translate(-40%, 22px);"))
            .set_table_styles([
-               {"selector": "", "props": "border-collapse: separate; border-spacing: 2px; font-size: 13px;"
-                                         "font-variant-numeric: tabular-nums;"},
-               {"selector": "td", "props": "padding: 3px 6px; text-align: right; border-radius: 3px; min-width: 44px;"},
-               {"selector": "th", "props": "padding: 3px 6px; font-weight: 600; text-align: right;"},
+               *TABLE_STYLES,
                {"selector": "td:nth-child(14)", "props": "border-left: 6px solid transparent;"},
            ]))
     return f'<div style="overflow-x:auto">{sty.to_html()}</div>'
@@ -247,10 +252,7 @@ def means_html(means: pd.DataFrame, variable: str) -> str:
     digits = 0 if variable in INT_VARS else 1
     m = means.copy()
     m.columns = [COL_NAMES[c] for c in m.columns]
-    sty = m.style.format(lambda v: fmt_num(v, digits)).set_table_styles([
-        {"selector": "", "props": "border-spacing: 2px; font-size: 13px; font-variant-numeric: tabular-nums;"},
-        {"selector": "td", "props": "padding: 3px 6px; text-align: right; min-width: 44px;"},
-        {"selector": "th", "props": "padding: 3px 6px; text-align: right; font-weight: 600;"}])
+    sty = m.style.format(lambda v: fmt_num(v, digits)).set_table_styles(TABLE_STYLES)
     return f'<div style="overflow-x:auto">{sty.to_html()}</div>'
 
 

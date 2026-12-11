@@ -99,39 +99,32 @@ def ingest(con: duckdb.DuckDBPyConnection, snap: dict) -> dict[str, int]:
     df = pd.DataFrame(synop_rows(synop, wmo_map, now) + meteo_rows(meteo, now))
     meta = station_meta(meteo)
 
-    con.begin()
-    try:
-        added = 0
+    added = 0
+    with db.transaction(con):
         if not df.empty:
-            con.register("_live", df)
-            # only the snapshot's time range can hold duplicates, so skip scanning the rest
-            added = con.execute("""
-                INSERT INTO live_obs BY NAME
-                SELECT n.* FROM _live n
-                ANTI JOIN (SELECT station_key, network, ts, variable FROM live_obs
-                           WHERE ts >= (SELECT min(ts) FROM _live)) o
-                  ON o.station_key = n.station_key AND o.network = n.network
-                 AND o.ts = n.ts AND o.variable = n.variable
-            """).fetchone()[0]
-            con.unregister("_live")
+            with db.registered(con, "_live", df):
+                # only the snapshot's time range can hold duplicates, so skip scanning the rest
+                added = con.execute("""
+                    INSERT INTO live_obs BY NAME
+                    SELECT n.* FROM _live n
+                    ANTI JOIN (SELECT station_key, network, ts, variable FROM live_obs
+                               WHERE ts >= (SELECT min(ts) FROM _live)) o
+                      ON o.station_key = n.station_key AND o.network = n.network
+                     AND o.ts = n.ts AND o.variable = n.variable
+                """).fetchone()[0]
 
         # telemetry carries coordinates; keep the station table's location fresh
         if not meta.empty:
-            con.register("_meta", meta)
-            con.execute("""
-                UPDATE stations s SET lat = m.lat, lon = m.lon, elevation = m.elevation
-                FROM _meta m WHERE s.imgw_id = m.imgw_id
-            """)
-            con.execute("""
-                INSERT INTO stations (imgw_id, name, lat, lon, elevation)
-                SELECT m.imgw_id, m.name, m.lat, m.lon, m.elevation FROM _meta m
-                ANTI JOIN stations s USING (imgw_id)
-            """)
-            con.unregister("_meta")
-        con.commit()
-    except BaseException:
-        con.rollback()
-        raise
+            with db.registered(con, "_meta", meta):
+                con.execute("""
+                    UPDATE stations s SET lat = m.lat, lon = m.lon, elevation = m.elevation
+                    FROM _meta m WHERE s.imgw_id = m.imgw_id
+                """)
+                con.execute("""
+                    INSERT INTO stations (imgw_id, name, lat, lon, elevation)
+                    SELECT m.imgw_id, m.name, m.lat, m.lon, m.elevation FROM _meta m
+                    ANTI JOIN stations s USING (imgw_id)
+                """)
     return {"synop_records": len(synop), "telemetry_records": len(meteo), "new_rows": added}
 
 

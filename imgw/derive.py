@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import duckdb
 
+from . import db
+
 MIN_TERMS = 6  # of 8
 
 _VARS = {
@@ -29,17 +31,15 @@ def rebuild_daily_agg(con: duckdb.DuckDBPyConnection) -> int:
         f"CASE WHEN count({src}) >= {MIN_TERMS} THEN round(avg({src}), 4) END AS {dst}"
         for dst, src in _VARS.items()
     )
-    con.execute("BEGIN")
-    con.execute("DELETE FROM daily_agg WHERE origin = 'derived'")
-    con.execute(f"""
-        INSERT INTO daily_agg BY NAME
-        SELECT imgw_id, CAST(ts AS DATE) AS date, 'synop' AS source, 'derived' AS origin,
-               {sel},
-               count(*) AS n_terms
-        FROM hourly_obs
-        WHERE source = 'synop' AND hour(ts) % 3 = 0 AND minute(ts) = 0
-        GROUP BY imgw_id, CAST(ts AS DATE)
-    """)
-    n = con.execute("SELECT count(*) FROM daily_agg WHERE origin = 'derived'").fetchone()[0]
-    con.execute("COMMIT")
-    return n
+    with db.transaction(con):
+        con.execute("DELETE FROM daily_agg WHERE origin = 'derived'")
+        con.execute(f"""
+            INSERT INTO daily_agg BY NAME
+            SELECT imgw_id, CAST(ts AS DATE) AS date, 'synop' AS source, 'derived' AS origin,
+                   {sel},
+                   count(*) AS n_terms
+            FROM hourly_obs
+            WHERE source = 'synop' AND hour(ts) % 3 = 0 AND minute(ts) = 0
+            GROUP BY imgw_id, CAST(ts AS DATE)
+        """)
+    return con.execute("SELECT count(*) FROM daily_agg WHERE origin = 'derived'").fetchone()[0]

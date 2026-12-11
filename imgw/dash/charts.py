@@ -66,6 +66,16 @@ def _stack(*panels) -> alt.VConcatChart:
     return alt.vconcat(*panels, autosize=alt.AutoSizeParams(type="fit-x", contains="padding"))
 
 
+def _hover_points(base: alt.Chart, palette: dict, tooltip: list[alt.Tooltip], **encoding) -> list[alt.Chart]:
+    """A guide rule and points at the date nearest the pointer; ``encoding`` places and colours the points."""
+    hover = alt.selection_point(fields=["date"], nearest=True, on="pointerover", empty=False)
+    rule = base.mark_rule(color=palette["muted"]).encode(
+        opacity=alt.condition(hover, alt.value(0.6), alt.value(0))).transform_filter(hover)
+    points = base.mark_point(size=60, filled=True).encode(
+        opacity=alt.condition(hover, alt.value(1), alt.value(0)), tooltip=tooltip, **encoding).add_params(hover)
+    return [rule, points]
+
+
 def daily_temperature(df: pd.DataFrame, normal: pd.DataFrame | None, normal_label: str, theme: str) -> alt.Chart:
     """tn-tx band, tm line, normal tm as a dashed step line."""
     palette = THEMES[theme]
@@ -79,13 +89,7 @@ def daily_temperature(df: pd.DataFrame, normal: pd.DataFrame | None, normal_labe
     band = base.mark_area(opacity=0.25, color=palette["s1"]).encode(
         y=alt.Y("tn:Q", title="°C", scale=alt.Scale(zero=False)), y2="tx:Q")
     line = base.mark_line(strokeWidth=2, color=palette["s1"]).encode(y="tm:Q")
-    hover = alt.selection_point(fields=["date"], nearest=True, on="pointerover", empty=False)
-    pts = base.mark_point(size=60, filled=True, color=palette["s1"]).encode(
-        y="tm:Q", opacity=alt.condition(hover, alt.value(1), alt.value(0)), tooltip=tip
-    ).add_params(hover)
-    rule = base.mark_rule(color=palette["muted"]).encode(
-        opacity=alt.condition(hover, alt.value(0.6), alt.value(0))).transform_filter(hover)
-    layers = [band, line, rule, pts]
+    layers = [band, line, *_hover_points(base, palette, tip, y="tm:Q", color=alt.value(palette["s1"]))]
     if normal is not None and not normal.empty:
         n = normal.copy()
         n["date"] = pd.to_datetime(n["date"])
@@ -146,9 +150,14 @@ def _melt(df: pd.DataFrame) -> pd.DataFrame:
 FC_T = "prognoza T"
 
 
+def _dates(*frames: pd.DataFrame | None) -> pd.Series:
+    """The ``date`` values of every non-empty frame."""
+    return pd.concat([pd.to_datetime(f["date"]) for f in frames if f is not None and not f.empty])
+
+
 def _midnights(*frames: pd.DataFrame, include_start: bool = False) -> pd.DataFrame:
     """Every 00:00 inside the frames' time span (the span's first instant only with ``include_start``)."""
-    dates = pd.concat([pd.to_datetime(f["date"]) for f in frames if f is not None and not f.empty])
+    dates = _dates(*frames)
     days = pd.date_range(dates.min().ceil("D"), dates.max(), freq="D")
     if not include_start:
         return pd.DataFrame({"date": days[days > dates.min()]})
@@ -159,7 +168,7 @@ def _midnights(*frames: pd.DataFrame, include_start: bool = False) -> pd.DataFra
 def _hourly_span(*frames: pd.DataFrame) -> pd.DataFrame:
     """The frames' dates, plus the following midnight when the last one is 23:00, so a whole last
     day gets its closing tick and separator and the next day its date."""
-    dates = pd.concat([pd.to_datetime(f["date"]) for f in frames if f is not None and not f.empty])
+    dates = _dates(*frames)
     end = dates.max() + pd.Timedelta(hours=1)
     if end == end.normalize():
         dates = pd.concat([dates, pd.Series([end])], ignore_index=True)
@@ -169,7 +178,7 @@ def _hourly_span(*frames: pd.DataFrame) -> pd.DataFrame:
 def _ticks(freq: str, *frames: pd.DataFrame) -> list[alt.DateTime]:
     """Tick values every ``freq`` ("3h", "D") across the frames' span; DateTime keeps them in the
     data's (naive) time."""
-    dates = pd.concat([pd.to_datetime(f["date"]) for f in frames if f is not None and not f.empty])
+    dates = _dates(*frames)
     if dates.empty:
         return []
     ticks = pd.date_range(dates.min().ceil(freq), dates.max(), freq=freq)
@@ -369,10 +378,9 @@ def nights(sun: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.Data
 
 def _night_layer(palette: dict, sun: pd.DataFrame | None, axis: alt.Axis, *frames: pd.DataFrame) -> list[alt.Chart]:
     """Grey night rects over the frames' time span (empty list without sun times)."""
-    frames = [f for f in frames if f is not None and not f.empty]
-    if sun is None or sun.empty or not frames:
+    if sun is None or sun.empty or all(f is None or f.empty for f in frames):
         return []
-    dates = pd.concat([pd.to_datetime(f["date"]) for f in frames])
+    dates = _dates(*frames)
     n = nights(sun, dates.min(), dates.max())
     # a rect with only x/x2 fills the panel's whole height
     return [alt.Chart(n).mark_rect(color=palette["night"]).encode(x=alt.X("start:T", title=None, axis=axis), x2="end:T")]
@@ -388,16 +396,11 @@ def forecast_chart(df: pd.DataFrame, theme: str, sun: pd.DataFrame | None = None
     axis = alt.Axis(format="%d.%m", labelAngle=0, labelOverlap=False, values=_ticks("D", d))
     x = alt.X("date:T", title=None, axis=axis)
     base = alt.Chart(d).encode(x=x, y=alt.Y("value:Q", title="°C", scale=alt.Scale(zero=False)))
-    hover = alt.selection_point(fields=["date"], nearest=True, on="pointerover", empty=False)
-    lines = base.mark_line(strokeWidth=2).encode(color=alt.Color("series:N", title=None, scale=series))
-    pts = base.mark_point(size=60, filled=True).encode(
-        color=alt.Color("series:N", title=None, scale=series),
-        opacity=alt.condition(hover, alt.value(1), alt.value(0)),
-        tooltip=[alt.Tooltip("date:T", title="czas", format="%Y-%m-%d %H:%M"),
-                 alt.Tooltip("series:N", title="seria"), alt.Tooltip("value:Q", format=".1f", title="°C")]
-    ).add_params(hover)
-    rule = base.mark_rule(color=palette["muted"]).encode(
-        opacity=alt.condition(hover, alt.value(0.6), alt.value(0))).transform_filter(hover)
+    color = alt.Color("series:N", title=None, scale=series)
+    lines = base.mark_line(strokeWidth=2).encode(color=color)
+    hover = _hover_points(base, palette, [alt.Tooltip("date:T", title="czas", format="%Y-%m-%d %H:%M"),
+                                          alt.Tooltip("series:N", title="seria"),
+                                          alt.Tooltip("value:Q", format=".1f", title="°C")], color=color)
     ext = daily_extremes(d[d["series"] == "temperatura"])
     etip = [alt.Tooltip("date:T", title="czas", format="%Y-%m-%d %H:%M"),
             alt.Tooltip("kind:N", title=""), alt.Tooltip("value:Q", format=".1f", title="°C")]
@@ -406,7 +409,7 @@ def forecast_chart(df: pd.DataFrame, theme: str, sun: pd.DataFrame | None = None
     elabels = [alt.Chart(ext[ext["kind"] == k]).mark_text(dy=dy, fontSize=10, color=palette["ink2"]).encode(
         x=x, y="value:Q", text=alt.Text("value:Q", format=".1f")) for k, dy in (("Tmax dzień", -10), ("Tmin noc", 12))]
     shade = _night_layer(palette, sun, axis, d)
-    top = alt.layer(*shade, _frost(palette, "fc_temp_y", "fc_temp_height"), lines, edots, *elabels, rule, pts).properties(name="fc_temp", height=220, width="container")
+    top = alt.layer(*shade, _frost(palette, "fc_temp_y", "fc_temp_height"), lines, edots, *elabels, *hover).properties(name="fc_temp", height=220, width="container")
 
     h = df[["date", "prcp", "cloud_cover", "wind_speed", "wind_gust"]].copy()
     h["date"] = pd.to_datetime(h["date"])
@@ -472,15 +475,14 @@ def stripes(df: pd.DataFrame, theme: str) -> alt.Chart:
     lim = max(abs(df["anomaly"].min()), abs(df["anomaly"].max()), 0.5)
     tip = [alt.Tooltip("year:O", title="rok"), alt.Tooltip("value:Q", title="Tśr", format=".1f"),
            alt.Tooltip("anomaly:Q", title="anomalia", format="+.1f")]
-    color = alt.Color("anomaly:Q", title="anomalia [°C]",
-                      scale=alt.Scale(domain=[-lim, 0, lim], range=palette["div"], interpolate="lab"))
+    x = alt.X("year:O", title=None, axis=alt.Axis(labelAngle=0, values=[y for y in df["year"] if y % 5 == 0]))
+    scale = alt.Scale(domain=[-lim, 0, lim], range=palette["div"], interpolate="lab")
     strip = alt.Chart(df).mark_rect().encode(
-        x=alt.X("year:O", title=None, axis=alt.Axis(labelAngle=0, values=[y for y in df["year"] if y % 5 == 0])),
-        color=color, tooltip=tip).properties(height=90, width="container")
+        x=x, color=alt.Color("anomaly:Q", title="anomalia [°C]", scale=scale), tooltip=tip
+    ).properties(height=90, width="container")
     bars = alt.Chart(df).mark_bar(cornerRadius=2).encode(
-        x=alt.X("year:O", title=None, axis=alt.Axis(labelAngle=0, values=[y for y in df["year"] if y % 5 == 0])),
-        y=alt.Y("anomaly:Q", title="anomalia [°C]"), color=alt.Color("anomaly:Q", scale=alt.Scale(
-            domain=[-lim, 0, lim], range=palette["div"], interpolate="lab"), legend=None), tooltip=tip
+        x=x, y=alt.Y("anomaly:Q", title="anomalia [°C]"), color=alt.Color("anomaly:Q", scale=scale, legend=None),
+        tooltip=tip
     ).properties(height=160, width="container")
     ext = df.loc[[df["anomaly"].idxmax(), df["anomaly"].idxmin()]]
     extreme_labels = alt.Chart(ext).mark_text(dy=-8, color=palette["ink2"], fontSize=11).encode(

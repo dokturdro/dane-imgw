@@ -16,12 +16,17 @@ HOURLY = {"temperature_2m": "tm", "dew_point_2m": "td", "precipitation": "prcp",
 def fetch(client: httpx.Client, lat: float, lon: float, elevation: float | None = None) -> pd.DataFrame:
     """Hourly forecast for the point, columns ``date`` (naive UTC), ``tm``, ``td``, ``prcp``,
     ``cloud_cover`` [%], ``wind_speed`` and ``wind_gust`` [m/s, as in the IMGW tables]."""
-    params = {**_point(lat, lon, elevation), "hourly": ",".join(HOURLY), "forecast_days": 16,
-              "wind_speed_unit": "ms"}
-    h = client.get(OPEN_METEO_URL, params=params).raise_for_status().json()["hourly"]
+    params = {**_point(lat, lon, elevation), "forecast_days": 16, "wind_speed_unit": "ms"}
+    return _hourly(client, OPEN_METEO_URL, params, HOURLY)
+
+
+def _hourly(client: httpx.Client, url: str, params: dict, columns: dict[str, str]) -> pd.DataFrame:
+    """Open-Meteo's hourly block: ``date`` plus ``columns`` renamed, rows without ``tm`` dropped
+    (a forecast's last hours come back null)."""
+    h = client.get(url, params={**params, "hourly": ",".join(columns)}).raise_for_status().json()["hourly"]
     df = pd.DataFrame({"date": pd.to_datetime(h["time"]),
-                       **{col: pd.to_numeric(pd.Series(h[k]), errors="coerce") for k, col in HOURLY.items()}})
-    return df.dropna(subset=["tm"]).reset_index(drop=True)   # the last hours come back null
+                       **{col: pd.to_numeric(pd.Series(h[key]), errors="coerce") for key, col in columns.items()}})
+    return df.dropna(subset=["tm"]).reset_index(drop=True)
 
 
 def _point(lat: float, lon: float, elevation: float | None) -> dict:
@@ -34,12 +39,8 @@ def _point(lat: float, lon: float, elevation: float | None) -> dict:
 def day_ahead(client: httpx.Client, lat: float, lon: float, elevation: float | None,
               start: date, end: date) -> pd.DataFrame:
     """What the forecast issued 24 h earlier predicted for each hour of ``start..end``: ``date``, ``tm``."""
-    params = {**_point(lat, lon, elevation), "hourly": "temperature_2m_previous_day1",
-              "start_date": start.isoformat(), "end_date": end.isoformat()}
-    h = client.get(OPEN_METEO_PREVIOUS_URL, params=params).raise_for_status().json()["hourly"]
-    df = pd.DataFrame({"date": pd.to_datetime(h["time"]),
-                       "tm": pd.to_numeric(pd.Series(h["temperature_2m_previous_day1"]), errors="coerce")})
-    return df.dropna(subset=["tm"]).reset_index(drop=True)
+    params = {**_point(lat, lon, elevation), "start_date": start.isoformat(), "end_date": end.isoformat()}
+    return _hourly(client, OPEN_METEO_PREVIOUS_URL, params, {"temperature_2m_previous_day1": "tm"})
 
 
 def next_days(df: pd.DataFrame, after: datetime, now: datetime, days: int = 2) -> pd.DataFrame:

@@ -41,6 +41,17 @@ def test_replace_rows_is_idempotent(con):
     assert con.execute("SELECT count(*), sum(tm) FROM daily_obs").fetchone() == (2, 7.0)
 
 
+def test_transaction_rolls_back_on_error(con):
+    df = pd.DataFrame({"imgw_id": ["1"], "date": [date(2026, 1, 1)], "source": "synop", "tm": [1.0]})
+    with pytest.raises(ZeroDivisionError), db.transaction(con):
+        db.replace_rows(con, "daily_obs", df)
+        1 / 0
+    assert con.execute("SELECT count(*) FROM daily_obs").fetchone() == (0,)
+    with db.transaction(con):                 # the connection is usable again
+        db.replace_rows(con, "daily_obs", df)
+    assert con.execute("SELECT count(*) FROM daily_obs").fetchone() == (1,)
+
+
 def test_derived_means_use_8_terms_and_round_half_up(con):
     ts = [datetime(2026, 8, 25) + timedelta(hours=h) for h in range(24)]
     # 3-hourly terms average to exactly 1.25; off-term hours are noise that must be ignored

@@ -231,18 +231,10 @@ def ingest(con: duckdb.DuckDBPyConnection, df: pd.DataFrame) -> int:
         return 0
     df["received_at"] = datetime.now(timezone.utc).replace(tzinfo=None)
     cols = [c for c in db.table_columns(con, "synop_msg_obs") if c in df.columns]
-    con.register("_syn", df[cols])
-    try:
-        con.begin()
+    with db.registered(con, "_syn", df[cols]), db.transaction(con):
         con.execute("""DELETE FROM synop_msg_obs t USING _syn n
                        WHERE t.wmo_id = n.wmo_id AND t.ts = n.ts""")
         con.execute(f"INSERT INTO synop_msg_obs BY NAME SELECT {', '.join(cols)} FROM _syn")
-        con.commit()
-    except BaseException:
-        con.rollback()
-        raise
-    finally:
-        con.unregister("_syn")
     return len(df)
 
 

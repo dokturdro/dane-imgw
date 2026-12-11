@@ -10,7 +10,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from .db import table_columns
+from .db import table_columns, transaction
 
 # --- column maps: IMGW code -> table column -------------------------------
 
@@ -112,10 +112,9 @@ def rebuild_qc(con: duckdb.DuckDBPyConnection) -> int:
         "SELECT imgw_id, CAST(date AS TIMESTAMP), 'daily_obs', 'tx', tx, 'tx<tn' "
         "FROM daily_obs WHERE tx < tn"
     )
-    con.execute("BEGIN")
-    con.execute("DELETE FROM qc_issues")
-    con.execute("INSERT INTO qc_issues " + "\nUNION ALL\n".join(parts))
-    con.execute("COMMIT")
+    with transaction(con):
+        con.execute("DELETE FROM qc_issues")
+        con.execute("INSERT INTO qc_issues " + "\nUNION ALL\n".join(parts))
     return con.execute("SELECT count(*) FROM qc_issues").fetchone()[0]
 
 

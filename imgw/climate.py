@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import duckdb
 
+from . import db
 from .config import Config
 
 # Archive days, then SYNOP / telemetry days after each station's archive end. Once IMGW
@@ -120,18 +121,17 @@ def _unpivot(wide: str, keys: list[str]) -> str:
 def rebuild_monthly(con: duckdb.DuckDBPyConnection, from_year: int | None = None) -> int:
     con.execute("CREATE OR REPLACE TEMP TABLE _wide AS "
                 + _summary_select("year(d.date) AS year, month(d.date) AS month", from_year))
-    con.execute("BEGIN")
-    con.execute(f"DELETE FROM monthly_summary {_year_filter(from_year)}")
-    con.execute(f"""
-        INSERT INTO monthly_summary
-        SELECT imgw_id, year, month, variable,
-               CASE WHEN days_present > 0 THEN value END,
-               days_present,
-               day(last_day(make_date(year, month, 1))) - days_present,
-               provisional
-        FROM ({_unpivot('_wide', ['year', 'month'])})
-    """)
-    con.execute("COMMIT")
+    with db.transaction(con):
+        con.execute(f"DELETE FROM monthly_summary {_year_filter(from_year)}")
+        con.execute(f"""
+            INSERT INTO monthly_summary
+            SELECT imgw_id, year, month, variable,
+                   CASE WHEN days_present > 0 THEN value END,
+                   days_present,
+                   day(last_day(make_date(year, month, 1))) - days_present,
+                   provisional
+            FROM ({_unpivot('_wide', ['year', 'month'])})
+        """)
     con.execute("DROP TABLE _wide")
     return con.execute("SELECT count(*) FROM monthly_summary").fetchone()[0]
 
@@ -143,23 +143,22 @@ def rebuild_periods(con: duckdb.DuckDBPyConnection, from_year: int | None = None
         UNION ALL BY NAME
         {_summary_select("year(d.date) AS year, 'year' AS period", from_year)}
     """)
-    con.execute("BEGIN")
-    con.execute(f"DELETE FROM period_summary {_year_filter(from_year)}")
-    con.execute(f"""
-        WITH cal AS (
-            SELECT {_season_year('d')} AS year, {_season('d')} AS period, count(*) AS n
-            FROM range(DATE '1900-12-01', DATE '2101-01-01', INTERVAL 1 DAY) t(d) GROUP BY ALL
-            UNION ALL
-            SELECT year(d), 'year', count(*)
-            FROM range(DATE '1901-01-01', DATE '2101-01-01', INTERVAL 1 DAY) t(d) GROUP BY ALL
-        )
-        INSERT INTO period_summary
-        SELECT u.imgw_id, u.year, u.period, u.variable,
-               CASE WHEN u.days_present > 0 THEN u.value END, u.days_present,
-               cal.n - u.days_present, u.provisional
-        FROM ({_unpivot('_wide', ['year', 'period'])}) u JOIN cal USING (year, period)
-    """)
-    con.execute("COMMIT")
+    with db.transaction(con):
+        con.execute(f"DELETE FROM period_summary {_year_filter(from_year)}")
+        con.execute(f"""
+            WITH cal AS (
+                SELECT {_season_year('d')} AS year, {_season('d')} AS period, count(*) AS n
+                FROM range(DATE '1900-12-01', DATE '2101-01-01', INTERVAL 1 DAY) t(d) GROUP BY ALL
+                UNION ALL
+                SELECT year(d), 'year', count(*)
+                FROM range(DATE '1901-01-01', DATE '2101-01-01', INTERVAL 1 DAY) t(d) GROUP BY ALL
+            )
+            INSERT INTO period_summary
+            SELECT u.imgw_id, u.year, u.period, u.variable,
+                   CASE WHEN u.days_present > 0 THEN u.value END, u.days_present,
+                   cal.n - u.days_present, u.provisional
+            FROM ({_unpivot('_wide', ['year', 'period'])}) u JOIN cal USING (year, period)
+        """)
     con.execute("DROP TABLE _wide")
     return con.execute("SELECT count(*) FROM period_summary").fetchone()[0]
 

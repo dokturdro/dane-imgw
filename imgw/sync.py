@@ -32,29 +32,23 @@ def load_stations(con: duckdb.DuckDBPyConnection, client: httpx.Client) -> int:
     df["wmo_id"] = None
     synop = df["imgw_id"].str.startswith("3") & df["id3"].str.fullmatch(r"\d{1,3}")
     df.loc[synop, "wmo_id"] = "12" + df.loc[synop, "id3"].str.zfill(3)
-    con.register("_st", df)
-    con.execute("""
-        INSERT INTO stations (imgw_id, name, id3, wmo_id)
-        SELECT imgw_id, name, id3, wmo_id FROM _st
-        ON CONFLICT (imgw_id) DO UPDATE SET
-            name = excluded.name, id3 = excluded.id3, wmo_id = excluded.wmo_id
-    """)
-    con.unregister("_st")
+    with db.registered(con, "_st", df):
+        con.execute("""
+            INSERT INTO stations (imgw_id, name, id3, wmo_id)
+            SELECT imgw_id, name, id3, wmo_id FROM _st
+            ON CONFLICT (imgw_id) DO UPDATE SET
+                name = excluded.name, id3 = excluded.id3, wmo_id = excluded.wmo_id
+        """)
     return len(df)
 
 
 def _load_file(con: duckdb.DuckDBPyConnection, data: bytes) -> dict[str, int]:
     frames = read_zip(data)
     counts: dict[str, int] = {}
-    con.execute("BEGIN")
-    try:
+    with db.transaction(con):
         for kind, raw in frames.items():
             table, df = clean.frames_for(kind, raw)
             counts[table] = counts.get(table, 0) + db.replace_rows(con, table, df)
-        con.execute("COMMIT")
-    except Exception:
-        con.execute("ROLLBACK")
-        raise
     return counts
 
 

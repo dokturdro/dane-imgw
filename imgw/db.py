@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -51,6 +53,28 @@ def connect(path: Path, read_only: bool = False, wait: float = 0.0) -> duckdb.Du
     return con
 
 
+@contextmanager
+def transaction(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
+    """Commit on success, roll back on any error."""
+    con.begin()
+    try:
+        yield
+    except BaseException:
+        con.rollback()
+        raise
+    con.commit()
+
+
+@contextmanager
+def registered(con: duckdb.DuckDBPyConnection, name: str, df: pd.DataFrame) -> Iterator[None]:
+    """Expose ``df`` to SQL as ``name`` for the duration of the block."""
+    con.register(name, df)
+    try:
+        yield
+    finally:
+        con.unregister(name)
+
+
 def table_columns(con: duckdb.DuckDBPyConnection, table: str) -> list[str]:
     return [r[0] for r in con.execute(f"DESCRIBE {table}").fetchall()]
 
@@ -65,8 +89,7 @@ def replace_rows(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame) -
     cols = [c for c in table_columns(con, table) if c in df.columns]
     time_col, *rest = KEYS[table]
     key_cols = ["imgw_id", time_col, *rest]
-    con.register("_new", df[cols])
-    try:
+    with registered(con, "_new", df[cols]):
         lo, hi = con.execute(f"SELECT min({time_col}), max({time_col}) FROM _new").fetchone()
         join = " AND ".join(f"t.{k} = n.{k}" for k in key_cols)
         con.execute(
@@ -75,8 +98,6 @@ def replace_rows(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame) -
             [lo, hi],
         )
         con.execute(f"INSERT INTO {table} BY NAME SELECT {', '.join(cols)} FROM _new")
-    finally:
-        con.unregister("_new")
     return len(df)
 
 
@@ -84,11 +105,8 @@ def insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame) -> N
     if df.empty:
         return
     cols = [c for c in table_columns(con, table) if c in df.columns]
-    con.register("_ins", df[cols])
-    try:
+    with registered(con, "_ins", df[cols]):
         con.execute(f"INSERT INTO {table} BY NAME SELECT {', '.join(cols)} FROM _ins")
-    finally:
-        con.unregister("_ins")
 
 
 def synced_fingerprints(con: duckdb.DuckDBPyConnection) -> dict[str, str]:
