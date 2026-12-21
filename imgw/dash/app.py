@@ -109,8 +109,9 @@ def fmt(v, digits=1, unit=""):
 
 # ----------------------------------------------------------------- top bar ---
 
-# use the full window width (Streamlit's wide layout still keeps generous side padding)
-st.html("<style>.block-container{padding:1.2rem 1.5rem 2rem;max-width:100%}</style>")
+# use the full window width (Streamlit's wide layout still keeps generous side padding);
+# the top padding stays Streamlit's, which reserves room for the header toolbar
+st.html("<style>.block-container{padding-left:1.5rem;padding-right:1.5rem;padding-bottom:2rem;max-width:100%}</style>")
 
 stations = load("stations")
 with st.container(border=True):
