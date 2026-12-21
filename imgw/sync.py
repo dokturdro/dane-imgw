@@ -17,6 +17,9 @@ from .parse import read_station_list, read_zip
 
 log = logging.getLogger(__name__)
 
+# sync_log entry present while the derived tables reflect every loaded file
+DERIVED = "derived"
+
 
 @dataclass
 class SyncResult:
@@ -49,6 +52,7 @@ def _load_file(con: duckdb.DuckDBPyConnection, data: bytes) -> dict[str, int]:
         for kind, raw in frames.items():
             table, df = clean.frames_for(kind, raw)
             counts[table] = counts.get(table, 0) + db.replace_rows(con, table, df)
+        con.execute("DELETE FROM sync_log WHERE url = ?", [DERIVED])
     return counts
 
 
@@ -105,7 +109,8 @@ def sync(
             db.log_sync(con, rf.url, rf.fingerprint, "", 0, f"error: {e}"[:500])
     log.info("loaded %d files in %.0fs", res.files_loaded, time.monotonic() - t0)
 
-    if res.files_loaded:
+    # also finishes the rebuild of an earlier run that loaded files and was then interrupted
+    if DERIVED not in db.synced_fingerprints(con):
         rebuild_derived(con, cfg)
     return res
 
@@ -114,6 +119,7 @@ def rebuild_derived(con: duckdb.DuckDBPyConnection, cfg: Config) -> dict[str, in
     out = {"daily_agg_derived": derive.rebuild_daily_agg(con)}
     out.update(climate.rebuild_all(con, cfg))
     out["qc_issues"] = clean.rebuild_qc(con)
+    db.log_sync(con, DERIVED, "", "", 0, "ok")
     log.info("derived products: %s", out)
     return out
 

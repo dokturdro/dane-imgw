@@ -14,6 +14,7 @@ spool directory instead; the next poll or sync ingests them, so nothing is lost.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +22,7 @@ import duckdb
 import httpx
 import pandas as pd
 
-from . import db, spool
+from . import db, download, spool
 from .config import LIVE_METEO_URL, LIVE_SYNOP_URL, Config
 
 SYNOP_FIELDS = ["temperatura", "predkosc_wiatru", "kierunek_wiatru",
@@ -77,12 +78,12 @@ def station_meta(payload: list[dict]) -> pd.DataFrame:
     ])
 
 
-def fetch(client: httpx.Client) -> dict:
+def fetch(client: httpx.Client, attempts: int = 1) -> dict:
     """One snapshot of both APIs; needs no database."""
     return {
         "fetched_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-        "synop": client.get(LIVE_SYNOP_URL).raise_for_status().json(),
-        "meteo": client.get(LIVE_METEO_URL).raise_for_status().json(),
+        "synop": json.loads(download.fetch(client, LIVE_SYNOP_URL, attempts)),
+        "meteo": json.loads(download.fetch(client, LIVE_METEO_URL, attempts)),
     }
 
 
@@ -128,9 +129,9 @@ def ingest(con: duckdb.DuckDBPyConnection, snap: dict) -> dict[str, int]:
     return {"synop_records": len(synop), "telemetry_records": len(meteo), "new_rows": added}
 
 
-def update(cfg: Config, client: httpx.Client) -> dict:
+def update(cfg: Config, client: httpx.Client, attempts: int = 1) -> dict:
     """Poll both APIs and store the snapshot; spool it when another process holds the DB."""
-    snap = fetch(client)
+    snap = fetch(client, attempts)
     try:
         con = db.connect(cfg.db_path)
     except db.DatabaseLocked:

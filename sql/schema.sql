@@ -282,6 +282,7 @@ UNION ALL BY NAME
 SELECT l.imgw_id, l.date, l.tm, l.tx, l.tn, l.prcp, 'telemetry' AS prov_source
 FROM v_live_daily l LEFT JOIN last_archive a USING (imgw_id)
 WHERE (a.last_date IS NULL OR l.date > a.last_date)
+  AND (l.tm IS NOT NULL OR l.tx IS NOT NULL OR l.tn IS NOT NULL OR l.prcp IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM syn WHERE syn.imgw_id = l.imgw_id AND syn.date = l.date);
 
 -- Archive where available, provisional values after the archive ends.

@@ -161,3 +161,14 @@ def test_period_anomaly_uses_configured_normal_period(con):
     got = con.execute("""SELECT anomaly FROM v_period
                          WHERE period = 'year' AND year = 2003 AND variable = 'tm'""").fetchone()[0]
     assert got == pytest.approx(1.5)      # 3 - mean(1, 2)
+
+
+def test_days_without_telemetry_values_do_not_make_a_month_provisional(con):
+    db.replace_rows(con, "daily_obs", _daily_frame(date(2026, 7, 1), 30, [10.0] * 30))
+    ts = datetime(2026, 7, 31, 12)            # one reading: far below the coverage a daily value needs
+    db.insert_df(con, "live_obs", pd.DataFrame([dict(
+        imgw_id="1", station_key="1", network="telemetry", ts=ts, variable="temperatura_powietrza",
+        value=20.0, fetched_at=ts)]))
+    climate.rebuild_all(con, Config())
+    assert con.execute("""SELECT value, provisional FROM monthly_summary
+                          WHERE variable = 'tm' AND year = 2026 AND month = 7""").fetchone() == (10.0, False)

@@ -100,3 +100,21 @@ def test_list_dir_retries_transient_errors(monkeypatch):
     with httpx.Client(transport=httpx.MockTransport(handler)) as c:
         assert crawl.list_dir(c, "https://example.test/") == [("1991/", "2024-01-01 10:00", "-")]
     assert len(calls) == 2
+
+
+def test_failed_poll_is_retried(monkeypatch):
+    # polls right after the computer wakes fail on DNS; the APIs keep no history to catch up from
+    monkeypatch.setattr(download.time, "sleep", lambda s: None)
+    calls = []
+
+    def handler(request):
+        calls.append(request.url)
+        if len(calls) < 3:
+            raise httpx.ConnectError("getaddrinfo failed")
+        return httpx.Response(200, json=[])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        assert live.fetch(c, attempts=3)["synop"] == []
+        calls.clear()
+        with pytest.raises(httpx.ConnectError):
+            live.fetch(c)                     # the dashboard button does not wait

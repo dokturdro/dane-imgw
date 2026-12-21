@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Annotated, Optional
 
+import httpx
 import typer
 
 from . import config, db, download, live, sync, synop_feed
@@ -19,6 +20,9 @@ ConfigOpt = Annotated[Optional[Path], typer.Option("--config", help="config.toml
 
 # Long enough for a live poll to finish; a busy sync makes `live` spool instead of waiting.
 LOCK_WAIT = 600.0
+
+# Tries per live request, 2+4+8+16 s apart: polls right after wake-up run before DNS works.
+LIVE_ATTEMPTS = 5
 
 
 def _setup(cfg_path: Path | None, verbose: bool = False) -> config.Config:
@@ -76,7 +80,11 @@ def live_cmd(cfg_path: ConfigOpt = None):
     """Poll the live synop + telemetry APIs once (schedule every 10 minutes)."""
     cfg = _setup(cfg_path)
     with download.client() as c:
-        r = live.update(cfg, c)
+        try:
+            r = live.update(cfg, c, LIVE_ATTEMPTS)
+        except httpx.HTTPError as e:
+            typer.echo(f"poll lost: {type(e).__name__}: {e}", err=True)
+            raise typer.Exit(1)
     typer.echo(f"database busy, saved poll to {r['spooled_to']}" if "spooled_to" in r else r)
 
 

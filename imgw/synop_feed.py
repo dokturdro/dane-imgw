@@ -246,18 +246,19 @@ def prune(con: duckdb.DuckDBPyConnection) -> int:
     station has a current one, covers its hour. Unmapped rows are dropped too.
     """
     return con.execute(f"""
-        DELETE FROM synop_msg_obs m USING (
-            SELECT d.imgw_id, max(d.date) AS last_date, any_value(h.last_ts) AS last_ts
-            FROM daily_obs d
-            LEFT JOIN (SELECT imgw_id, max(ts) AS last_ts FROM hourly_obs
-                       WHERE source = 'synop' GROUP BY imgw_id) h USING (imgw_id)
-            GROUP BY d.imgw_id
-        ) a
-        WHERE m.imgw_id IS NULL
-           OR m.imgw_id NOT IN (SELECT imgw_id FROM ({_ARCHIVE_END}))
-           OR (m.imgw_id = a.imgw_id
-               AND m.ts <= a.last_date + INTERVAL 1 DAY + INTERVAL 6 HOUR
-               AND (a.last_ts IS NULL OR a.last_ts < a.last_date OR m.ts <= a.last_ts))
+        WITH active AS ({_ARCHIVE_END}),
+        d AS (SELECT imgw_id, max(date) AS last_date FROM daily_obs GROUP BY imgw_id),
+        h AS (SELECT imgw_id, max(ts) AS last_ts FROM hourly_obs WHERE source = 'synop' GROUP BY imgw_id),
+        covered AS (
+            SELECT imgw_id, CASE WHEN last_ts >= last_date THEN least(last_ts, last_date + INTERVAL 30 HOUR)
+                                 ELSE last_date + INTERVAL 30 HOUR END AS until
+            FROM d LEFT JOIN h USING (imgw_id)
+        )
+        DELETE FROM synop_msg_obs m
+        WHERE EXISTS (SELECT 1 FROM d)        -- an empty archive supersedes nothing
+          AND (m.imgw_id IS NULL
+               OR m.imgw_id NOT IN (SELECT imgw_id FROM active)
+               OR m.ts <= (SELECT until FROM covered c WHERE c.imgw_id = m.imgw_id))
     """).fetchone()[0]
 
 

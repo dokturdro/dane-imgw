@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,9 +25,9 @@ NORMAL_LABEL = "{}–{}".format(*CFG.normal_period)
 # ------------------------------------------------------------- data access ---
 
 @st.cache_data(ttl=600, show_spinner=False)
-def _cached(name: str, *args: object, db_mtime: float = 0.0):
+def _cached(name: str, *args: object, db_mtime: float = 0.0, _wait: float = 0.0):
     # db_mtime only keys the cache: a write by sync/live/synop (e.g. the launcher's refresh) invalidates it
-    with queries.open_ro(CFG.db_path) as con:
+    with queries.open_ro(CFG.db_path, wait=_wait) as con:
         return getattr(queries, name)(con, *args)
 
 
@@ -42,14 +43,19 @@ def _last_good() -> dict:
     return {}
 
 
+LOCK = {"busy_at": float("-inf")}   # one query waits for a busy database; those right after it do not
+
+
 def load(name: str, *args: object):
     """Cached query; while a sync holds the database, fall back to the last result."""
+    wait = 0.0 if time.monotonic() - LOCK["busy_at"] < 10 else 3.0
     key = (name, args)
     try:
-        val = _cached(name, *args, db_mtime=_db_mtime())
+        val = _cached(name, *args, db_mtime=_db_mtime(), _wait=wait)
         _last_good()[key] = (val, datetime.now())
         return val
     except db.DatabaseLocked:
+        LOCK["busy_at"] = time.monotonic()
         if key in _last_good():
             val, when = _last_good()[key]
             st.session_state["busy_since"] = when
@@ -79,6 +85,12 @@ def load_forecast(meta, fn=_forecast, *args) -> pd.DataFrame | None:
                   None if pd.isna(meta["elevation"]) else float(meta["elevation"]), *args)
     except httpx.HTTPError:
         return pd.DataFrame()
+
+
+@st.cache_data(ttl=600, max_entries=64, show_spinner=False)
+def chart(name: str, *args, **kwargs):
+    """``charts.<name>(...)``, cached: building an Altair chart costs more than querying its data."""
+    return getattr(charts, name)(*args, **kwargs)
 
 
 def refresh_sources() -> str:
@@ -309,14 +321,14 @@ with tab_now:
             notes.insert(0, "Prognoza T (Open-Meteo): nad pomiarami — prognoza wydana 24 h wcześniej, "
                             "dalej — najnowsza do końca jutra i pojutrza")
         st.caption(" · ".join(notes))
-        st.altair_chart(charts.hourly_temperature(hourly_local, THEME, ahead, past, sun_local), width="stretch", theme=None)
+        st.altair_chart(chart("hourly_temperature", hourly_local, THEME, ahead, past, sun_local), width="stretch", theme=None)
     if forecast_utc is not None:
         if forecast_utc.empty:
             st.caption("Prognoza niedostępna.")
         else:
             st.caption(f"Prognoza godzinowa do {forecast_local['date'].max():%d.%m %H:%M} (czas polski) · temperatura, punkt rosy, "
                        "pod spodem opad godzinowy (oś lewa), wiatr (oś prawa; ciągła linia: prędkość, przerywana: porywy) i zachmurzenie (szare słupki, 0–100 %) · szare tło: noc (zachód–wschód słońca) · dane Open-Meteo.com (CC BY 4.0), punkt siatki modelu przy stacji")
-            st.altair_chart(charts.forecast_chart(forecast_local, THEME, sun_local), width="stretch", theme=None)
+            st.altair_chart(chart("forecast_chart", forecast_local, THEME, sun_local), width="stretch", theme=None)
 
     # --- daily ---
     st.divider()
@@ -361,15 +373,16 @@ with tab_now:
             g1, g2 = st.columns(2)
             with g1:
                 st.caption(f"Temperatura: zakres Tmin–Tmax, Tśr, norma {NORMAL_LABEL} (przerywana)")
-                st.altair_chart(charts.daily_temperature(d, daily_normal, NORMAL_LABEL, THEME), width="stretch", theme=None)
+                st.altair_chart(chart("daily_temperature", d, daily_normal, NORMAL_LABEL, THEME), width="stretch", theme=None)
             with g2:
                 st.caption("Opad dobowy i suma narastająca")
-                st.altair_chart(charts.daily_precip(d, THEME), width="stretch", theme=None)
+                st.altair_chart(chart("daily_precip", d, THEME), width="stretch", theme=None)
 
 
 # ----------------------------------------------------------- tab: monthly ---
 
-with tab_month:
+@st.fragment      # its widgets rerun this tab only
+def monthly_tab():
     c1, c2, _ = st.columns([3, 1, 2])
     var_keys = list(labels.MONTHLY_VARS)
     variable = c1.selectbox("Zmienna", var_keys, index=0,
@@ -388,9 +401,14 @@ with tab_month:
             st.html(style.means_html(grid["means"], variable))
 
 
+with tab_month:
+    monthly_tab()
+
+
 # ----------------------------------------------------------- tab: climate ---
 
-with tab_clim:
+@st.fragment
+def climate_tab():
     anomalies = load("annual_anomalies", station_id, "tm")
     years = sorted(set(anomalies["year"]) | {TODAY.year}, reverse=True)
     year = st.selectbox("Rok", years, index=0)
@@ -403,7 +421,7 @@ with tab_clim:
         if n_tm.empty:
             st.caption("Brak normy temperatury dla tej stacji.")
         else:
-            st.altair_chart(charts.climograph(year_values[year_values["variable"] == "tm"], n_tm, THEME, "°C", "Tśr"),
+            st.altair_chart(chart("climograph", year_values[year_values["variable"] == "tm"], n_tm, THEME, "°C", "Tśr"),
                             width="stretch", theme=None)
     with c2:
         st.markdown(f"**Opad miesięczny {year} vs norma {NORMAL_LABEL}** (kreska = średnia)")
@@ -411,12 +429,12 @@ with tab_clim:
         if n_pr.empty:
             st.caption("Brak normy opadu dla tej stacji.")
         else:
-            st.altair_chart(charts.climograph(year_values[year_values["variable"] == "prcp"], n_pr, THEME, "mm", "opad", bars=True),
+            st.altair_chart(chart("climograph", year_values[year_values["variable"] == "prcp"], n_pr, THEME, "mm", "opad", bars=True),
                             width="stretch", theme=None)
 
     st.markdown(f"**Paski ocieplenia** — roczna anomalia Tśr względem {NORMAL_LABEL}")
     if len(anomalies) >= 5 and anomalies["anomaly"].notna().any():
-        st.altair_chart(charts.stripes(anomalies.dropna(subset=["anomaly"]), THEME), width="stretch", theme=None)
+        st.altair_chart(chart("stripes", anomalies.dropna(subset=["anomaly"]), THEME), width="stretch", theme=None)
     else:
         st.caption("Za mało pełnych lat.")
 
@@ -425,4 +443,8 @@ with tab_clim:
     if cum.empty or int(year) not in set(cum["year"]):
         st.caption("Brak kompletnego roku opadowego.")
     else:
-        st.altair_chart(charts.cumulative(cum, int(year), CFG.normal_period, THEME), width="stretch", theme=None)
+        st.altair_chart(chart("cumulative", cum, int(year), CFG.normal_period, THEME), width="stretch", theme=None)
+
+
+with tab_clim:
+    climate_tab()

@@ -19,7 +19,9 @@ SCHEMA_SQL = ROOT / "sql" / "schema.sql"
 log = logging.getLogger(__name__)
 
 # "another process has the file" as DuckDB words it on Linux/macOS and on Windows
-_LOCK_MARKERS = ("could not set lock", "used by another process", "already open")
+_LOCK_MARKERS = ("could not set lock", "used by another process", "already open",
+                 "different configuration")   # this process has it open in the other mode (ro / rw)
+_POLL = 0.5   # seconds between attempts while the file is held
 
 # Natural key columns besides imgw_id; rows sharing a key are replaced on reload.
 KEYS = {
@@ -30,24 +32,28 @@ KEYS = {
 
 
 class DatabaseLocked(Exception):
-    """Another process (a sync or a live poll) has the database open."""
+    """Something else (a sync, a live poll, another dashboard tab) has the database open."""
 
 
 def connect(path: Path, read_only: bool = False, wait: float = 0.0) -> duckdb.DuckDBPyConnection:
-    """Open ``path``; while another process holds it, retry for up to ``wait`` seconds."""
+    """Open ``path``; while something else holds it, retry for up to ``wait`` seconds."""
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait
+    logged = False
     while True:
         try:
             con = duckdb.connect(str(path), read_only=read_only)
             break
-        except duckdb.IOException as e:
+        except (duckdb.IOException, duckdb.ConnectionException) as e:
             if not any(m in str(e).lower() for m in _LOCK_MARKERS):
                 raise
-            if time.monotonic() >= deadline:
-                raise DatabaseLocked(f"{path} is open in another process") from e
-            log.info("%s is busy, waiting", path.name)
-            time.sleep(5)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise DatabaseLocked(f"{path} is open elsewhere") from e
+            if not logged:
+                log.info("%s is busy, waiting", path.name)
+                logged = True
+            time.sleep(min(_POLL, left))
     if not read_only:
         con.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
     return con
